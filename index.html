@@ -1,0 +1,197 @@
+// MARK: - File: CRVApp.swift
+import SwiftUI
+
+@main
+struct CRVApp: App {
+    var body: some Scene {
+        WindowGroup {
+            ContentView()
+        }
+    }
+}
+
+// MARK: - File: ContentView.swift
+import SwiftUI
+
+struct ContentView: View {
+    // Persisted settings
+    @AppStorage("riskR") private var riskR: String = ""
+    @AppStorage("tradeSide") private var tradeSide: TradeSide = .long
+
+    // User inputs (strings to be locale-friendly)
+    @State private var entryText: String = ""
+    @State private var stopText: String = ""
+
+    var body: some View {
+        NavigationView {
+            Form {
+                Section(header: Text("Risiko & Richtung")) {
+                    HStack {
+                        Text("1) R (Risiko-Betrag)")
+                        Spacer()
+                        TextField("z. B. 250", text: $riskR)
+                            .keyboardType(.decimalPad)
+                            .multilineTextAlignment(.trailing)
+                            .textInputAutocapitalization(.never)
+                    }
+                    Picker("Trade-Richtung", selection: $tradeSide) {
+                        ForEach(TradeSide.allCases, id: \.self) { side in
+                            Text(side.title).tag(side)
+                        }
+                    }.pickerStyle(.segmented)
+                }
+
+                Section(header: Text("Preise eingeben")) {
+                    LabeledValueField(title: "2) Einstiegspreis", placeholder: "z. B. 42,75", text: $entryText)
+                    LabeledValueField(title: "3) Stop-Loss", placeholder: "z. B. 40,10", text: $stopText)
+                }
+
+                Section(header: Text("Adjustierte Orders")) {
+                    KeyValueRow(key: tradeSide.adjustedEntryTitle, value: numberString(entryAdj))
+                    KeyValueRow(key: tradeSide.limitTitle, value: numberString(entryLimit))
+                    KeyValueRow(key: tradeSide.adjustedStopTitle, value: numberString(stopAdj))
+                }
+
+                Section(header: Text("Ergebnis"), footer: Text(footerNote)) {
+                    KeyValueRow(key: "Differenz" + (tradeSide == .long ? " (Entry_adj − Stop_adj)" : " (Stop_adj − Entry_adj)"),
+                               value: numberString(diff))
+                    KeyValueRow(key: "Anzahl Aktien (R ÷ Differenz)", value: sharesString)
+                    if let shares = shares, shares > 0 {
+                        KeyValueRow(key: "Ganzzahlig (abrunden)", value: "\(Int(floor(shares))) Stück")
+                    }
+                    if let warn = validationWarning { Text(warn).foregroundColor(.red) }
+                }
+            }
+            .navigationTitle("CRV & Position")
+        }
+    }
+
+    // MARK: - Computation
+    private var risk: Double? { parse(riskR) }
+    private var entry: Double? { parse(entryText) }
+    private var stop: Double?  { parse(stopText) }
+
+    private var entryAdj: Double? {
+        guard let e = entry else { return nil }
+        switch tradeSide {
+        case .long:  return e * 1.001 // Buy Stop
+        case .short: return e * 0.999 // Sell Stop
+        }
+    }
+
+    private var entryLimit: Double? {
+        guard let ea = entryAdj else { return nil }
+        switch tradeSide {
+        case .long:  return ea * 1.002 // +0,2%
+        case .short: return ea * 0.998 // −0,2%
+        }
+    }
+
+    private var stopAdj: Double? {
+        guard let s = stop else { return nil }
+        switch tradeSide {
+        case .long:  return s * 0.999
+        case .short: return s * 1.001
+        }
+    }
+
+    private var diff: Double? {
+        guard let ea = entryAdj, let sa = stopAdj else { return nil }
+        switch tradeSide {
+        case .long:  return ea - sa
+        case .short: return sa - ea
+        }
+    }
+
+    private var shares: Double? {
+        guard let r = risk, let d = diff, d > 0 else { return nil }
+        return r / d
+    }
+
+    private var sharesString: String {
+        guard let s = shares else { return "–" }
+        return formatNumber(s, maxFractionDigits: 2)
+    }
+
+    private var validationWarning: String? {
+        guard let d = diff else { return nil }
+        if d <= 0 { return tradeSide == .long ? "Differenz ≤ 0. Für Long muss Entry_adj > Stop_adj sein." : "Differenz ≤ 0. Für Short muss Stop_adj > Entry_adj sein." }
+        guard let r = risk, r > 0 else { return "Bitte R (Risiko-Betrag) > 0 eingeben." }
+        return nil
+    }
+
+    private var footerNote: String {
+        switch tradeSide {
+        case .long:
+            return "Long: Buy Stop = Einstieg×1,001 | Buy Stop Limit = Buy Stop×1,002 (+0,2 %) | Stop_adj = Stop×0,999 | Differenz = Entry_adj − Stop_adj."
+        case .short:
+            return "Short: Sell Stop = Einstieg×0,999 | Sell Stop Limit = Sell Stop×0,998 (−0,2 %) | Stop_adj = Stop×1,001 | Differenz = Stop_adj − Entry_adj."
+        }
+    }
+
+    // MARK: - Helpers
+    private func parse(_ s: String) -> Double? {
+        let trimmed = s.trimmingCharacters(in: .whitespacesAndNewlines)
+        if trimmed.isEmpty { return nil }
+        // allow german comma
+        let normalized = trimmed.replacingOccurrences(of: ",", with: ".")
+        return Double(normalized)
+    }
+
+    private func numberString(_ value: Double?) -> String {
+        guard let v = value else { return "–" }
+        return formatNumber(v, maxFractionDigits: 4)
+    }
+
+    private func formatNumber(_ value: Double, maxFractionDigits: Int) -> String {
+        let nf = NumberFormatter()
+        nf.numberStyle = .decimal
+        nf.minimumFractionDigits = 0
+        nf.maximumFractionDigits = maxFractionDigits
+        nf.locale = Locale.current
+        return nf.string(from: NSNumber(value: value)) ?? String(value)
+    }
+}
+
+// MARK: - UI Bits
+struct KeyValueRow: View {
+    let key: String
+    let value: String
+    var body: some View {
+        HStack {
+            Text(key)
+            Spacer()
+            Text(value).fontWeight(.semibold)
+        }
+    }
+}
+
+struct LabeledValueField: View {
+    let title: String
+    let placeholder: String
+    @Binding var text: String
+    var body: some View {
+        HStack {
+            Text(title)
+            Spacer()
+            TextField(placeholder, text: $text)
+                .keyboardType(.decimalPad)
+                .multilineTextAlignment(.trailing)
+                .textInputAutocapitalization(.never)
+        }
+    }
+}
+
+enum TradeSide: String, CaseIterable, Codable, RawRepresentable {
+    case long, short
+    var title: String { self == .long ? "Long" : "Short" }
+    var adjustedEntryTitle: String { self == .long ? "Buy Stop (× 1,001)" : "Sell Stop (× 0,999)" }
+    var limitTitle: String { self == .long ? "Buy Stop Limit (+0,2 %)" : "Sell Stop Limit (−0,2 %)" }
+    var adjustedStopTitle: String { self == .long ? "Korrigierter Stop (× 0,999)" : "Korrigierter Stop (× 1,001)" }
+}
+
+// Enable @AppStorage for enum
+extension TradeSide: RawRepresentable {
+    init?(rawValue: String) { self = rawValue == "short" ? .short : .long }
+    var rawValue: String { self == .short ? "short" : "long" }
+}
